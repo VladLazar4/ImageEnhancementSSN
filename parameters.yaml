@@ -1,0 +1,23 @@
+max_it: 100000
+lr_optimizer: 1e-4
+img_size: 256
+
+loss_functions:
+  #denoise loss 
+  mu: 0.01 
+  omega_smo: 0.25 #balancing the two losses.
+
+
+  #enhancement loss
+  patch_size: 16 #pixels that don't overlap
+  target_exposure: 0.6
+  w_exp: 5
+  w_color: 0.5
+  w_spa: 10
+  w_tv: 20
+  no_pixels: 3
+
+networks:
+  #enhancement net
+  n_channels: 32
+  n_heads: 2
