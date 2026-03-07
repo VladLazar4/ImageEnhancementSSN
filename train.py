@@ -13,7 +13,6 @@ from PIL import Image
 import io
 import yaml
 
-
 from denoising import DenoisingNet, DenoiseLoss
 from enhancement import EnhancementNet, EnhancementLoss
 from artifacts_removal import ArtifactsRemovalNet, ArtifactsRemovalNetLoss
@@ -21,7 +20,6 @@ from artifacts_removal import ArtifactsRemovalNet, ArtifactsRemovalNetLoss
 TRAIN_IMAGES_DIR = "../night_images/train"
 with open('parameters.yaml', 'r') as f:
     PARAMETERS = yaml.load(f, Loader=yaml.SafeLoader)
-
 
 def save_plot(x, y, title, filename):
     plt.figure()
@@ -43,13 +41,11 @@ class NightDataset(Dataset):
     def __getitem__(self, idx):
         img_path = self.image_paths[idx]
         image = Image.open(img_path).convert("RGB")
-
         if self.transform:
             image = self.transform(image)
-
         return image
 
-def jpeg_compression_batch(x, quality_range=(8, 18)):
+def jpeg_compression_batch(x, quality_range=(30, 60)):
     outputs = []
     for img in x:
         quality = torch.randint(quality_range[0], quality_range[1] + 1, (1,)).item()
@@ -61,22 +57,20 @@ def jpeg_compression_batch(x, quality_range=(8, 18)):
         outputs.append(y_tensor)
     return torch.stack(outputs).to(x.device)
 
-
 def main():
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-
     print(f"Device: {device}")
 
     model_denoise = DenoisingNet(n_channels=PARAMETERS['networks']['n_channels']).to(device)
     model_enhance = EnhancementNet(n_channels=PARAMETERS['networks']['n_channels'], n_heads=PARAMETERS['networks']['n_heads']).to(device)
-    model_artifacts = ArtifactsRemovalNet().to(device)
+    model_artifacts = ArtifactsRemovalNet(n_channels=PARAMETERS['networks']['n_channels']).to(device)
 
-    criterion_denoise = DenoiseLoss(mu=PARAMETERS['loss_functions']['mu'], omega_smo=PARAMETERS['loss_functions']['omega_smo']).to(device)
+    criterion_denoise = DenoiseLoss(mu=PARAMETERS['loss_functions']['mu'], w_smo=PARAMETERS['loss_functions']['w_smo']).to(device)
     criterion_enhance = EnhancementLoss(patch_size=PARAMETERS['loss_functions']['patch_size'],
                                         target_exposure=PARAMETERS['loss_functions']['target_exposure'],
                                         w_exp=PARAMETERS['loss_functions']['w_exp'],
                                         w_color=PARAMETERS['loss_functions']['w_color'],
-                                        w_spa=PARAMETERS['loss_functions']['w_spa'],
+                                        w_loe=PARAMETERS['loss_functions']['w_loe'],
                                         w_tv=PARAMETERS['loss_functions']['w_tv'],
                                         no_pixels=PARAMETERS['loss_functions']['no_pixels']).to(device)
     criterion_decompress = ArtifactsRemovalNetLoss().to(device)
@@ -98,34 +92,29 @@ def main():
     dataset = NightDataset(TRAIN_IMAGES_DIR, transform=transform)
     train_loader = DataLoader(dataset, batch_size=2, shuffle=True, num_workers=4)
 
-    losses = []
-    brightness = []
-    phi_mean_list = []
-    phi_std_list = []
+    losses, losses_d, losses_e, losses_dec = [], [], [], []
+    brightness, phi_mean_list, phi_std_list = [], [], []
 
     max_it = PARAMETERS['max_it']
     num_epochs = max_it // len(dataset)
-    print(num_epochs)
+    print(f"No of epochs: {num_epochs}")
 
     for epoch in range(num_epochs):
-
         model_denoise.train()
         model_enhance.train()
         model_artifacts.train()
 
         for i, input_img in enumerate(train_loader):
-
             X = input_img.to(device)
-            # print(type(PARAMETERS['networks']['n_channels']))
+            if torch.isnan(X).any() or torch.isinf(X).any():
+                continue
 
             C = model_denoise(X)
-
             E, A = model_enhance(C)
-
             Y = jpeg_compression_batch(X)
             Z = model_artifacts(Y)
 
-            loss_d = criterion_denoise(C, X)
+            loss_d, _, _ = criterion_denoise(C, X)
             loss_e = criterion_enhance(E, C, A)
             loss_dec = criterion_decompress(Z, X)
 
@@ -136,11 +125,14 @@ def main():
             optimizer.step()
 
         losses.append(total_loss.item())
+        losses_d.append(loss_d.item())
+        losses_e.append(loss_e.item())
+        losses_dec.append(loss_dec.item())
         brightness.append(E.mean().item())
         phi_mean_list.append(A.mean().item())
         phi_std_list.append(A.std().item())
 
-        print(f"Epoch {epoch} | Total Loss: {total_loss.item():.4f}  | Brightness: {brightness[epoch]:.4f}")
+        print(f"Epoch {epoch} | Total Loss: {total_loss.item():.4f} | Brightness: {brightness[-1]:.4f}")
 
         if not(epoch % 10):
             torch.save({
@@ -155,13 +147,12 @@ def main():
         'artifacts': model_artifacts.state_dict()
     }, './models/ssn_complete.pth')
 
-    epochs = range(len(losses))
-
-
-    save_plot(epochs, losses, "Loss", "./models/loss.png")
-    save_plot(epochs, brightness, "Brightness", "./models/brightness.png")
-    save_plot(epochs, phi_mean_list, "Phi mean list", "./models/phi_mean_list.png")
-    save_plot(epochs, phi_std_list, "Phi std list", "./models/phi_std_list.png")
+    epochs_range = range(len(losses))
+    save_plot(epochs_range, losses, "Loss Total", "./models/loss.png")
+    save_plot(epochs_range, losses_d, "Loss denoise", "./models/loss_denoise.png")
+    save_plot(epochs_range, losses_e, "Loss enhancement", "./models/loss_enhancement.png")
+    save_plot(epochs_range, losses_dec, "Loss decompress", "./models/loss_decompress.png")
+    save_plot(epochs_range, brightness, "Brightness", "./models/brightness.png")
 
 if __name__ == "__main__":
     main()

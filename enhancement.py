@@ -8,29 +8,30 @@ class EnhancementNet(nn.Module):
     def __init__(self, n_channels=32, n_heads=2):
         super(EnhancementNet, self).__init__()
         
-        self.conv1 = nn.Conv2d(3, n_channels, 3, padding=1)
-        self.conv2 = nn.Conv2d(n_channels, n_channels, 3, padding=1)
-        self.conv3 = nn.Conv2d(n_channels, n_channels, 3, padding=1)
-        self.conv4 = nn.Conv2d(n_channels, n_channels, 3, padding=1)
+        self.conv1 = nn.Conv2d(3, n_channels, 3, padding=1, padding_mode='reflect')
+        self.conv2 = nn.Conv2d(n_channels, n_channels, 3, padding=1, padding_mode='reflect')
+        self.conv3 = nn.Conv2d(n_channels, n_channels, 3, padding=1, padding_mode='reflect')
+        self.conv4 = nn.Conv2d(n_channels, n_channels, 3, padding=1, padding_mode='reflect')
         
         self.mhnl1 = MultiHeadNonLocalBlock(n_channels, n_channels, h=n_heads)
         self.mhnl2 = MultiHeadNonLocalBlock(n_channels, n_channels, h=n_heads)
         self.mhnl3 = MultiHeadNonLocalBlock(n_channels, n_channels, h=n_heads)
         
-        self.conv5 = nn.Conv2d(n_channels * 2, n_channels, 3, padding=1)
-        self.conv6 = nn.Conv2d(n_channels * 2, n_channels, 3, padding=1)
-        self.conv7 = nn.Conv2d(n_channels * 2, 24, 3, padding=1) # 24 = 3 channels * 8 iterations
+        self.conv5 = nn.Conv2d(n_channels * 2, n_channels, 3, padding=1, padding_mode='reflect')
+        self.conv6 = nn.Conv2d(n_channels * 2, n_channels, 3, padding=1, padding_mode='reflect')
+        self.conv7 = nn.Conv2d(n_channels * 2, 24, 3, padding=1, padding_mode='reflect')
+
+        self.final_conv = nn.Conv2d(24, 3, 3, padding=1, padding_mode='reflect') # 24 = 3 channels * 8 iterations
 
         self.relu = nn.ReLU(inplace=True)
 
         self._initialize_weights()
 
+
     def _initialize_weights(self):
         for m in self.modules():
             if isinstance(m, nn.Conv2d):
                 nn.init.normal_(m.weight, 0, 0.02)
-                if m.bias is not None:
-                    nn.init.constant_(m.bias, 0)
 
     def forward(self, C):
         x1 = self.relu(self.conv1(C))
@@ -39,23 +40,20 @@ class EnhancementNet(nn.Module):
         x4 = self.relu(self.conv4(x3))
         
         att3 = self.mhnl1(x3, x4)
-        x5 = self.relu(self.conv5(torch.cat([x4, att3], dim=1)))
+        x5 = self.relu(self.conv5(torch.concat([x4, att3], dim=1)))
         
         att2 = self.mhnl2(x2, x5)
-        x6 = self.relu(self.conv6(torch.cat([x5, att2], dim=1)))
+        x6 = self.relu(self.conv6(torch.concat([x5, att2], dim=1)))
         
         att1 = self.mhnl3(x1, x6)
-        A = torch.tanh(self.conv7(torch.cat([x6, att1], dim=1))) 
+        A = torch.tanh(self.conv7(torch.cat([x6, att1], dim=1)))
         
-        C = torch.clamp(C, 0, 1)
         E = C
         for i in range(8):
             phi = A[:, i*3:(i+1)*3, :, :]
             E = E + phi * E * (1 - E)
 
-        E = torch.clamp(E, 0, 1)
-        return E, A
-    
+        return torch.clamp(E, 0, 1), A
 
 class SpatialConsistencyLoss(nn.Module):
     def __init__(self, no_pixels=3):
@@ -141,31 +139,31 @@ class EnhancementLoss(nn.Module):
                  target_exposure=0.6,
                  w_exp=5,
                  w_color=0.5,
-                 w_spa=10,
+                 w_loe=10,
                  w_tv=20,
                  no_pixels=3):
         super().__init__()
         self.w_exp = w_exp
         self.w_color = w_color
-        self.w_spa = w_spa
+        self.w_loe = w_loe
         self.w_tv = w_tv
         
-        self.l_spa = SpatialConsistencyLoss(no_pixels=no_pixels)
+        self.l_loe = SpatialConsistencyLoss(no_pixels=no_pixels)
         self.l_exposure = ExposureLoss(patch_size, target_exposure)
         self.l_color = ColorLoss()
         self.l_tv = IlluminationSmoothnessLoss(tv_weight=w_tv)
 
     def forward(self, E, C, A):
-        loss_spa = self.l_spa(E, C)
+        l_loe = self.l_loe(E, C)
         loss_exp = self.l_exposure(E)
         loss_color = self.l_color(E)
         
         loss_tv = self.l_tv(A)
 
         total_loss = (
-            self.w_spa * loss_spa +
+            self.w_loe * l_loe +
             self.w_exp * loss_exp +
             self.w_color * loss_color +
-            loss_tv
+            self.w_tv * loss_tv
         )
         return total_loss
